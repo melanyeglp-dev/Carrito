@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Diagrama Carro ESP32-CAM (Sin Capacitor)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    background: #0d1117;
+    color: #e6edf3;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 100vh;
+    padding: 20px;
+  }
+  .container {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 12px;
+    padding: 30px;
+    max-width: 1000px;
+    width: 100%;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+  }
+  h1 {
+    text-align: center;
+    color: #58a6ff;
+    font-size: 1.5rem;
+    margin-bottom: 20px;
+  }
+  canvas {
+    width: 100%;
+    height: auto;
+    display: block;
+    border-radius: 8px;
+    background: #0d1117;
+  }
+  .notices {
+    margin-top: 20px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 15px;
+  }
+  @media (max-width: 700px) {
+    .notices { grid-template-columns: 1fr; }
+  }
+  .notice {
+    background: #21262d;
+    border-left: 4px solid #f85149;
+    padding: 12px;
+    border-radius: 4px;
+    font-size: 0.85rem;
+    line-height: 1.4;
+  }
+  .notice strong { color: #ff7b72; }
+  .notice.green { border-left-color: #34c759; }
+  .notice.green strong { color: #34c759; }
+</style>
+</head>
+<body>
+
+<div class="container">
+  <h1>🔌 Cableado Carro ESP32-CAM (Sin Capacitor)</h1>
+  
+  <canvas id="diagram" width="900" height="600"></canvas>
+
+  <div class="notices">
+    <div class="notice">
+      <strong>⚠ Al programar:</strong><br>
+      Desconecta el cable de 5V del L298N (o apaga el interruptor) antes de conectar la ESP32 a la computadora por USB. Dos fuentes de 5V juntas pueden dañarla.
+    </div>
+    <div class="notice">
+      <strong>⚠ GPIO12:</strong><br>
+      Si el carro no enciende, desconecta el cable IN4 un momento mientras prende. Es un pin sensible al arranque.
+    </div>
+    <div class="notice green">
+      <strong>✅ Jumpers ENA y ENB:</strong><br>
+      Asegúrate de dejar los jumpers puestos en el L298N (junto a los pines IN). Sin ellos, los motores no girarán.
+    </div>
+    <div class="notice green">
+      <strong>🔋 Baterías:</strong><br>
+      Usa 2 baterías 18650 en serie (7.4V). Si no tienes portapilas 2S, consíguelo; el chasis normalmente trae para AA y no sirve.
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('diagram');
+const ctx = canvas.getContext('2d');
+const W = canvas.width;
+const H = canvas.height;
+
+// Configuración de colores
+const colors = {
+  bg: '#0d1117',
+  grid: 'rgba(48, 54, 61, 0.4)',
+  power: '#ff3b30',    // Rojo (7.4V)
+  gnd: '#8b949e',      // Gris (GND)
+  v5: '#ff9500',       // Naranja (5V)
+  signal: '#34c759',   // Verde (Señales)
+  motorL: '#007aff',   // Azul
+  motorR: '#af52de'    // Morado
+};
+
+// Definir bloques (x, y, width, height, title, subtitle)
+const blocks = {
+  battery: { x: 50, y: 100, w: 150, h: 80, title: 'Batería 2S 18650', sub: '7.4V' },
+  sw:      { x: 250, y: 115, w: 70, h: 50, title: 'SW', sub: 'Interruptor' },
+  l298:    { x: 380, y: 100, w: 220, h: 260, title: 'L298N', sub: 'Puente H' },
+  esp:     { x: 680, y: 100, w: 170, h: 200, title: 'ESP32-CAM', sub: 'AI Thinker' },
+  mL:      { x: 390, y: 480, w: 100, h: 80, title: 'Motor Izq', sub: '' },
+  mR:      { x: 500, y: 480, w: 100, h: 80, title: 'Motor Der', sub: '' }
+};
+
+// Puntos de conexión específicos (Pines)
+const pins = {
+  batPos: { x: 200, y: 130, label: '+' },
+  batNeg: { x: 200, y: 160, label: '−' },
+  swIn:   { x: 250, y: 140, label: '1' },
+  swOut:  { x: 320, y: 140, label: '2' },
+  l298_12v: { x: 380, y: 160, label: '12V' },
+  l298_gnd: { x: 380, y: 190, label: 'GND' },
+  l298_5v:  { x: 380, y: 220, label: '5V' },
+  l298_in1: { x: 600, y: 160, label: 'IN1' },
+  l298_in2: { x: 600, y: 190, label: 'IN2' },
+  l298_in3: { x: 600, y: 220, label: 'IN3' },
+  l298_in4: { x: 600, y: 250, label: 'IN4' },
+  l298_out1: { x: 410, y: 360, label: 'OUT1' },
+  l298_out2: { x: 460, y: 360, label: 'OUT2' },
+  l298_out3: { x: 510, y: 360, label: 'OUT3' },
+  l298_out4: { x: 560, y: 360, label: 'OUT4' },
+  esp_5v: { x: 680, y: 130, label: '5V' },
+  esp_gnd:{ x: 680, y: 160, label: 'GND' },
+  esp_14: { x: 680, y: 200, label: 'GPIO14' },
+  esp_15: { x: 680, y: 225, label: 'GPIO15' },
+  esp_13: { x: 680, y: 250, label: 'GPIO13' },
+  esp_12: { x: 680, y: 275, label: 'GPIO12' },
+  mL_a: { x: 420, y: 480, label: 'M+' },
+  mL_b: { x: 460, y: 480, label: 'M−' },
+  mR_a: { x: 530, y: 480, label: 'M+' },
+  mR_b: { x: 570, y: 480, label: 'M−' }
+};
+
+// Cables a dibujar (from, to, color)
+const wires = [
+  // Alimentación
+  { from: 'batPos', to: 'swIn', color: colors.power },
+  { from: 'swOut', to: 'l298_12v', color: colors.power },
+  
+  // GND (Negro/Gris)
+  { from: 'batNeg', to: 'l298_gnd', color: colors.gnd },
+  { from: 'l298_gnd', to: 'esp_gnd', color: colors.gnd },
+  
+  // 5V (Naranja)
+  { from: 'l298_5v', to: 'esp_5v', color: colors.v5 },
+  
+  // Señales (Verde)
+  { from: 'esp_14', to: 'l298_in1', color: colors.signal },
+  { from: 'esp_15', to: 'l298_in2', color: colors.signal },
+  { from: 'esp_13', to: 'l298_in3', color: colors.signal },
+  { from: 'esp_12', to: 'l298_in4', color: colors.signal },
+  
+  // Motores
+  { from: 'l298_out1', to: 'mL_a', color: colors.motorL },
+  { from: 'l298_out2', to: 'mL_b', color: colors.motorL },
+  { from: 'l298_out3', to: 'mR_a', color: colors.motorR },
+  { from: 'l298_out4', to: 'mR_b', color: colors.motorR }
+];
+
+// Dibujar rectángulo con bordes redondeados
+function drawBlock(b, color) {
+  ctx.beginPath();
+  ctx.roundRect(b.x, b.y, b.w, b.h, 8);
+  ctx.fillStyle = '#161b22';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = color || '#30363d';
+  ctx.stroke();
+
+  // Textos
+  ctx.fillStyle = '#e6edf3';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(b.title, b.x + b.w / 2, b.y + b.h / 2 - 8);
+  
+  if (b.sub) {
+    ctx.fillStyle = '#8b949e';
+    ctx.font = '12px sans-serif';
+    ctx.fillText(b.sub, b.x + b.w / 2, b.y + b.h / 2 + 12);
+  }
+}
+
+// Dibujar cable con curva suave
+function drawWire(w) {
+  const p1 = pins[w.from];
+  const p2 = pins[w.to];
+  
+  const midX = (p1.x + p2.x) / 2;
+  const midY = (p1.y + p2.y) / 2;
+  
+  ctx.beginPath();
+  ctx.moveTo(p1.x, p1.y);
+  // Curva bezier para que no se vean como líneas rectas aburridas
+  ctx.bezierCurveTo(midX, p1.y, midX, p2.y, p2.x, p2.y);
+  
+  ctx.strokeStyle = w.color;
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+  
+  // Puntito en las uniones
+  ctx.beginPath();
+  ctx.arc(p1.x, p1.y, 4, 0, Math.PI * 2);
+  ctx.fillStyle = w.color;
+  ctx.fill();
+  
+  ctx.beginPath();
+  ctx.arc(p2.x, p2.y, 4, 0, Math.PI * 2);
+  ctx.fillStyle = w.color;
+  ctx.fill();
+}
+
+// Dibujar pines (texto)
+function drawPinLabel(p) {
+  ctx.fillStyle = '#c9d1d9';
+  ctx.font = '11px monospace';
+  ctx.textBaseline = 'middle';
+  
+  // Si el pin está en el lado izquierdo o derecho del componente, ajustamos la alineación
+  if (p.x < 400) {
+    ctx.textAlign = 'right';
+    ctx.fillText(p.label, p.x - 8, p.y);
+  } else if (p.x > 600) {
+    ctx.textAlign = 'left';
+    ctx.fillText(p.label, p.x + 8, p.y);
+  } else {
+    // Para motores, alineado arriba
+    ctx.textAlign = 'center';
+    ctx.fillText(p.label, p.x, p.y - 12);
+  }
+}
+
+// Dibujar leyenda
+function drawLegend() {
+  const startX = 50;
+  const y = 560;
+  const items = [
+    { color: colors.power, text: '+7.4V' },
+    { color: colors.gnd, text: 'GND' },
+    { color: colors.v5, text: '5V' },
+    { color: colors.signal, text: 'Señales' },
+    { color: colors.motorL, text: 'Motores' }
+  ];
+  
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.font = '12px sans-serif';
+  
+  let currentX = startX;
+  items.forEach(item => {
+    // Línea de color
+    ctx.beginPath();
+    ctx.moveTo(currentX, y);
+    ctx.lineTo(currentX + 25, y);
+    ctx.strokeStyle = item.color;
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    
+    // Texto
+    ctx.fillStyle = '#c9d1d9';
+    ctx.fillText(item.text, currentX + 35, y);
+    
+    // Espacio para el siguiente
+    currentX += 120;
+  });
+}
+
+// Función principal de dibujo
+function draw() {
+  // Fondo
+  ctx.fillStyle = colors.bg;
+  ctx.fillRect(0, 0, W, H);
+  
+  // Grid sutil
+  ctx.strokeStyle = colors.grid;
+  ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 40) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+  }
+  for (let y = 0; y < H; y += 40) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+
+  // Dibujar bloques
+  drawBlock(blocks.battery, colors.power);
+  drawBlock(blocks.sw, colors.power);
+  drawBlock(blocks.l298, '#58a6ff');
+  drawBlock(blocks.esp, colors.signal);
+  drawBlock(blocks.mL, colors.motorL);
+  drawBlock(blocks.mR, colors.motorR);
+
+  // Textos extra dentro del L298N
+  ctx.fillStyle = '#ff7b72';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('ENA y ENB:', blocks.l298.x + blocks.l298.w / 2, blocks.l298.y + 220);
+  ctx.fillText('Jumpers puestos', blocks.l298.x + blocks.l298.w / 2, blocks.l298.y + 238);
+  
+  // Dibujar cables
+  wires.forEach(drawWire);
+
+  // Dibujar etiquetas de pines
+  Object.values(pins).forEach(drawPinLabel);
+
+  // Dibujar leyenda
+  drawLegend();
+}
+
+// Ejecutar al cargar
+window.onload = draw;
+</script>
+</body>
+</html>

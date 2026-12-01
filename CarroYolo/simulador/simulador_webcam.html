@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Simulador con cámara real</title>
+<style>
+:root{--bg:#f6f6f4;--fg:#1d1d1b;--card:#fff;--line:#d8d8d2;--map:#eef0ea;--grid:#dfe2d9;--acc:#1f6fe5;--trail:#1f6fe5;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161615;--fg:#ececea;--card:#222220;--line:#3a3a36;--map:#1d201b;--grid:#2a2e27}}
+:root[data-theme="dark"]{--bg:#161615;--fg:#ececea;--card:#222220;--line:#3a3a36;--map:#1d201b;--grid:#2a2e27}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif;padding:12px}
+h1{font-size:18px;margin:0 0 10px}.row{display:flex;flex-wrap:wrap;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
+canvas{max-width:100%;height:auto;border-radius:6px;display:block;background:#000}#arena{background:var(--map)}
+button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}b{color:var(--acc)}small{opacity:.7}
+pre{margin:6px 0 0;font:12px ui-monospace,monospace;height:110px;overflow:auto;background:var(--bg);border-radius:6px;padding:6px}
+.err{color:#d62828}input[type=range]{width:120px}
+</style></head><body>
+<h1>Simulador con cámara real: laptop → comandos → auto virtual</h1>
+<div class="row">
+ <div class="card"><small>1) Analizador (cámara de la laptop)</small>
+  <canvas id="view" width="320" height="240"></canvas>
+  <div class="bar"><button id="cam">Activar cámara</button><small>Muestra figuras de colores a la cámara</small></div>
+  <div id="err" class="err"></div>
+  <div class="bar"><small>Máscara de color:</small><canvas id="mask" width="160" height="120" style="width:120px"></canvas></div>
+  <div class="bar"><label><small>Saturación mín.</small> <input id="sat" type="range" min="30" max="90" value="55"></label>
+   <label><small>Tamaño mín. %</small> <input id="amin" type="range" min="1" max="10" value="3"></label></div>
+  <div>Señal: <b id="s">—</b> · Comando enviado: <b id="c">S</b></div></div>
+ <div class="card"><small>2) Auto virtual (recibe los comandos como lo haría la ESP32-CAM)</small>
+  <canvas id="arena" width="560" height="360"></canvas>
+  <div class="bar"><button id="rst">Reiniciar auto</button><small>Estado: <b id="m">Detenido</b></small></div>
+  <small>Enlace simulado (HTTP)</small><pre id="log"></pre></div>
+</div>
+<script>
+const $=i=>document.getElementById(i),view=$('view'),vc=view.getContext('2d'),mk=$('mask').getContext('2d'),arena=$('arena'),ac=arena.getContext('2d');
+const cam=document.createElement('canvas');cam.width=160;cam.height=120;const cc=cam.getContext('2d',{willReadFrequently:true});
+const vid=document.createElement('video');vid.playsInline=true;vid.muted=true;
+const W=560,H=360,TURN_T=.75,SPEED=55,ROT=Math.PI/2/TURN_T;
+const CMD={ALTO:'S',AVANZAR:'F',IZQUIERDA:'L',DERECHA:'R'},NAME={S:'Detenido',F:'Avanzando',L:'Girando a la izquierda',R:'Girando a la derecha'};
+let car,trail,st,carCmd='S',lastRx=0,sent=null,on=false,acc=0,last=performance.now(),box=null,info={conf:null},logs=[];
+function reset(){car={x:W/2,y:H/2,h:-Math.PI/2};trail=[];st={mode:'S',turn:null,until:0,cool:0,votes:[]};carCmd='S'}
+function log(x){logs.push(x);if(logs.length>40)logs.shift();const p=$('log');p.textContent=logs.join('\n');p.scrollTop=p.scrollHeight}
+// "Red": el analizador envía, el auto recibe unos ms después (como WiFi)
+function send(c){if(c!==sent){log('GET /cmd?d='+c+'  -> ok');sent=c}
+ setTimeout(()=>{carCmd=c;lastRx=performance.now()},30+Math.random()*50)}
+function analyze(){const SAT=$('sat').value/100,AMIN=$('amin').value/100,d=cc.getImageData(0,0,160,120).data,N=19200,lab=new Uint8Array(N);
+ const mo=mk.createImageData(160,120),pal=[[0,0,0],[255,60,60],[60,220,100],[70,130,255]];
+ for(let i=0;i<N;i++){const r=d[i*4]/255,g=d[i*4+1]/255,b=d[i*4+2]/255,mx=Math.max(r,g,b),df=mx-Math.min(r,g,b);
+  if(mx>=.25&&df/mx>=SAT){let h=mx==r?((g-b)/df+6)%6:mx==g?(b-r)/df+2:(r-g)/df+4;h*=60;
+   lab[i]=(h<15||h>345)?1:(h>80&&h<170)?2:(h>190&&h<260)?3:0}
+  const p=pal[lab[i]];mo.data.set([p[0],p[1],p[2],255],i*4)}
+ mk.putImageData(mo,0,0);
+ let best=null;const seen=new Uint8Array(N);
+ for(let i=0;i<N;i++){if(!lab[i]||seen[i])continue;const c=lab[i],q=[i];seen[i]=1;let sx=0,x0=999,x1=0,y0=999,y1=0;
+  for(let k=0;k<q.length;k++){const p=q[k],x=p%160,y=(p/160)|0;sx+=x;x<x0&&(x0=x);x>x1&&(x1=x);y<y0&&(y0=y);y>y1&&(y1=y);
+   for(const n of[x>0?p-1:-1,x<159?p+1:-1,y>0?p-160:-1,y<119?p+160:-1])if(n>=0&&!seen[n]&&lab[n]==c){seen[n]=1;q.push(n)}}
+  const a=q.length;if(a<N*AMIN)continue;const bw=x1-x0+1,bh=y1-y0+1,fill=a/(bw*bh),cx=sx/a;let s=null;
+  if(c==1&&fill>.7&&fill<.9)s='ALTO';else if(c==2&&fill>.88)s='AVANZAR';else if(c==3&&fill<.65)s=cx<x0+bw/2?'DERECHA':'IZQUIERDA';
+  if(s&&(!best||a>best.a))best={t:s,a,x:x0,y:y0,w:bw,h:bh}}
+ return best}
+function think(sg,t){const v=st.votes;v.push(sg?sg.t:null);if(v.length>5)v.shift();
+ const n={};v.forEach(x=>x&&(n[x]=(n[x]||0)+1));const conf=Object.keys(n).find(k=>n[k]>=3)||null;
+ if(st.turn){if(t>=st.until){st.turn=null;st.mode='F';st.cool=t+1.5}}
+ else if(conf=='ALTO'||conf=='AVANZAR')st.mode=CMD[conf];
+ else if(conf&&t>st.cool){st.turn=CMD[conf];st.until=t+TURN_T;st.votes=[]}
+ return{conf,cmd:st.turn||st.mode}}
+function drawArena(){const cs=getComputedStyle(document.documentElement);
+ ac.fillStyle=cs.getPropertyValue('--map');ac.fillRect(0,0,W,H);ac.strokeStyle=cs.getPropertyValue('--grid');
+ for(let x=0;x<W;x+=40){ac.beginPath();ac.moveTo(x,0);ac.lineTo(x,H);ac.stroke()}
+ for(let y=0;y<H;y+=40){ac.beginPath();ac.moveTo(0,y);ac.lineTo(W,y);ac.stroke()}
+ ac.strokeStyle=cs.getPropertyValue('--trail');ac.lineWidth=2;ac.beginPath();trail.forEach((p,i)=>ac[i?'lineTo':'moveTo'](p[0],p[1]));ac.stroke();
+ ac.save();ac.translate(car.x,car.y);ac.rotate(car.h);ac.fillStyle='#e8a800';ac.fillRect(-13,-9,26,18);ac.fillStyle='#222';ac.fillRect(5,-6,6,12);ac.restore()}
+function frame(n){const dt=Math.min(.05,(n-last)/1000);last=n;const t=n/1000;
+ if(on){cc.drawImage(vid,0,0,160,120);vc.drawImage(vid,0,0,320,240);acc+=dt;
+  if(acc>=.1){acc=0;box=analyze();info=think(box,t);$('s').textContent=info.conf||'—';$('c').textContent=info.cmd;send(info.cmd)}
+  if(box){vc.strokeStyle='#ffd400';vc.lineWidth=2;vc.strokeRect(box.x*2,box.y*2,box.w*2,box.h*2);vc.fillStyle='#ffd400';vc.font='13px sans-serif';vc.fillText(box.t,box.x*2,Math.max(12,box.y*2-4))}}
+ if(n-lastRx>500&&carCmd!='S'){carCmd='S';log('[auto] sin comandos 500 ms -> alto (failsafe)')}
+ if(carCmd=='F'){car.x+=Math.cos(car.h)*SPEED*dt;car.y+=Math.sin(car.h)*SPEED*dt;const l=trail[trail.length-1];if(!l||Math.hypot(l[0]-car.x,l[1]-car.y)>4)trail.push([car.x,car.y])}
+ else if(carCmd=='L')car.h-=ROT*dt;else if(carCmd=='R')car.h+=ROT*dt;
+ car.x=Math.max(14,Math.min(W-14,car.x));car.y=Math.max(14,Math.min(H-14,car.y));
+ $('m').textContent=NAME[carCmd];drawArena();requestAnimationFrame(frame)}
+$('cam').onclick=async()=>{try{vid.srcObject=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});await vid.play();on=true;$('cam').textContent='Cámara activa';$('err').textContent=''}
+ catch(e){$('err').textContent='No se pudo usar la cámara ('+e.name+'). Si lo abriste dentro de claude.ai, descarga el archivo y ábrelo directo en el navegador.'}};
+$('rst').onclick=reset;reset();requestAnimationFrame(frame);
+</script></body></html>

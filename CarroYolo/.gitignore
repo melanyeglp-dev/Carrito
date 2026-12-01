@@ -1,0 +1,54 @@
+# ---------- ENTORNOS VIRTUALES ----------
+venv/
+env/
+ENV/
+.venv/
+.venv*/
+virtualenv/
+.conda/
+pip-wheel-metadata/
+
+# ---------- PYTHON ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+
+# ---------- TESTING / COBERTURA ----------
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# ---------- NOTEBOOKS ----------
+.ipynb_checkpoints/
+
+# ---------- VARIABLES DE ENTORNO / SECRETOS ----------
+.env
+.env.*
+!.env.example
+
+# ---------- IDE / EDITORES ----------
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ---------- SISTEMA OPERATIVO ----------
+.DS_Store
+Thumbs.db
+
+# ---------- LOGS Y BASES DE DATOS LOCALES ----------
+*.log
+*.sqlite3
+db.sqlite3
+dataset
+.zip

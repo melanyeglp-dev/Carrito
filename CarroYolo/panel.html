@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Panel del carro</title>
+<style>
+  :root { --bg: #0f1117; --fg: #e6e6e6; --accent: #4ade80; --warn: #f87171; --info: #60a5fa; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; background: var(--bg); color: var(--fg); }
+  .wrap { display: grid; grid-template-columns: 1fr 340px; gap: 16px; padding: 16px; max-width: 1280px; margin: 0 auto; }
+  @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } }
+  .card { background: #1a1d26; border: 1px solid #2a2e3a; border-radius: 12px; padding: 16px; }
+  h1 { font-size: 18px; margin: 0 0 12px; font-weight: 600; }
+  h2 { font-size: 12px; margin: 18px 0 8px; color: #8b94a7; text-transform: uppercase; letter-spacing: 0.06em; }
+  #canvas-wrap { position: relative; background: #0b0d12; border-radius: 8px; overflow: hidden; }
+  canvas { display: block; width: 100%; height: auto; }
+  .estado-grande { font-size: 26px; font-weight: 700; margin: 4px 0; transition: color 0.2s; }
+  .estado-ALTO    { color: var(--warn); }
+  .estado-ADELANTE{ color: var(--accent); }
+  .estado-GIRA    { color: var(--info); }
+  .estado-OTRO    { color: #cbd5e1; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: #2a2e3a; color: #cbd5e1; margin-right: 4px; }
+  .badge.conectado    { background: #14532d; color: #86efac; }
+  .badge.desconectado { background: #7f1d1d; color: #fca5a5; }
+  .fila { display: flex; justify-content: space-between; padding: 5px 0; font-size: 13px; border-bottom: 1px solid #20232c; }
+  .fila:last-child { border-bottom: none; }
+  .fila span:first-child { color: #8b94a7; }
+  #log { max-height: 220px; overflow-y: auto; font-family: ui-monospace, monospace; font-size: 11px; line-height: 1.5; background: #0b0d12; border-radius: 6px; padding: 8px; }
+  #log .t { color: #6b7280; }
+  #log .ev-cmd { color: var(--accent); }
+  #log .ev-speed { color: var(--info); }
+  #log .ev-failsafe { color: var(--warn); }
+  #log .ev-panel { color: #c084fc; }
+  #velocidad input { width: 100%; }
+  #velocidad button { margin-top: 6px; padding: 5px 10px; background: #2a2e3a; color: var(--fg); border: 1px solid #3a3f4d; border-radius: 6px; cursor: pointer; font-size: 12px; }
+  #velocidad button:hover { background: #343946; }
+  .meta { margin-top: 12px; font-size: 13px; color: #8b94a7; }
+  .meta span { color: #e6e6e6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>🚗 Carro simulado (en vivo)</h1>
+    <div id="canvas-wrap">
+      <canvas id="cv" width="800" height="500"></canvas>
+    </div>
+    <div class="meta">
+      Posición: <span id="pos">—</span> ·
+      Ángulo: <span id="ang">—</span> ·
+      Velocidad: <span id="velTxt">—</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h1>Estado</h1>
+    <div class="estado-grande estado-OTRO" id="estado">DESCONECTADO</div>
+    <span class="badge desconectado" id="conexion">desconectado</span>
+    <span class="badge" id="logicoBadge">lógico: —</span>
+
+    <h2>Comando actual</h2>
+    <div class="fila"><span>Comando</span><span id="cmd">—</span></div>
+    <div class="fila"><span>Velocidad</span><span id="vel">—</span></div>
+    <div class="fila"><span>Failsafe</span><span id="failsafe">—</span></div>
+
+    <div id="velocidad">
+      <h2>Cambiar velocidad</h2>
+      <input type="range" id="slider" min="0" max="255" value="255">
+      <button id="btnVel">Aplicar</button>
+    </div>
+
+    <h2>Eventos recientes</h2>
+    <div id="log"></div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('cv');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let estado = { cmd: 'S', vel: 255, x: 400, y: 250, ang: 0, estado_logico: 'ESPERA' };
+let conectado = false;
+let ultimaT = performance.now();
+let historial = [];
+let failsafeHasta = 0;
+
+const NOMBRE = { S: 'ALTO', F: 'ADELANTE', B: 'ATRÁS', L: 'GIRA IZQUIERDA', R: 'GIRA DERECHA' };
+
+function conectar() {
+  const es = new EventSource('/eventos');
+  es.onopen = () => { conectado = true; actualizarConexion(); };
+  es.onerror = () => { conectado = false; actualizarConexion(); };
+  es.onmessage = (e) => {
+    const d = JSON.parse(e.data);
+    if (d.evento === 'init') {
+      estado = { cmd: d.cmd, vel: d.vel, x: d.x, y: d.y, ang: d.ang,
+                 estado_logico: d.estado_logico || 'ESPERA' };
+      actualizarPanel();
+    } else if (d.evento === 'cmd') {
+      estado.cmd = d.cmd;
+      if (d.failsafe) { failsafeHasta = performance.now() + 1500; }
+      const extra = d.failsafe ? ' (failsafe)' : d.test ? ' (test)' : '';
+      logEvento(`CMD ${d.nombre}${extra}`, d.failsafe ? 'ev-failsafe' : 'ev-cmd');
+      actualizarPanel();
+    } else if (d.evento === 'speed') {
+      estado.vel = d.vel;
+      document.getElementById('slider').value = d.vel;
+      logEvento(`Velocidad -> ${d.vel}`, 'ev-speed');
+      actualizarPanel();
+    } else if (d.evento === 'panel') {
+      estado.estado_logico = d.estado_logico;
+      logEvento(`Estado lógico: ${d.estado_logico} (${d.cmd})`, 'ev-panel');
+      actualizarPanel();
+    }
+  };
+}
+
+function actualizarConexion() {
+  const el = document.getElementById('conexion');
+  el.textContent = conectado ? 'conectado' : 'desconectado';
+  el.className = 'badge ' + (conectado ? 'conectado' : 'desconectado');
+}
+
+function claseEstado() {
+  if (estado.cmd === 'S') return 'estado-ALTO';
+  if (estado.cmd === 'F') return 'estado-ADELANTE';
+  if (estado.cmd === 'L' || estado.cmd === 'R') return 'estado-GIRA';
+  return 'estado-OTRO';
+}
+
+function actualizarPanel() {
+  const el = document.getElementById('estado');
+  el.textContent = NOMBRE[estado.cmd] || estado.cmd;
+  el.className = 'estado-grande ' + claseEstado();
+  document.getElementById('cmd').textContent = `${estado.cmd} (${NOMBRE[estado.cmd] || '?'})`;
+  document.getElementById('vel').textContent = estado.vel;
+  document.getElementById('velTxt').textContent = estado.vel;
+  const lb = document.getElementById('logicoBadge');
+  lb.textContent = `lógico: ${estado.estado_logico || '—'}`;
+  const fs = document.getElementById('failsafe');
+  if (performance.now() < failsafeHasta) {
+    fs.textContent = 'SÍ (activo)'; fs.style.color = '#f87171';
+  } else {
+    fs.textContent = 'no'; fs.style.color = '';
+  }
+}
+
+function logEvento(txt, cls = '') {
+  const hora = new Date().toLocaleTimeString('es-MX', { hour12: false });
+  const log = document.getElementById('log');
+  const div = document.createElement('div');
+  div.innerHTML = `<span class="t">${hora}</span> <span class="${cls}">${txt}</span>`;
+  log.prepend(div);
+  while (log.children.length > 60) log.lastChild.remove();
+}
+
+function dibujarCarrito() {
+  ctx.clearRect(0, 0, W, H);
+
+  // rejilla
+  ctx.strokeStyle = '#1a1d26'; ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y < H; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+  // origen
+  ctx.fillStyle = '#2a2e3a';
+  ctx.fillRect(W/2 - 1, H/2 - 10, 2, 20);
+  ctx.fillRect(W/2 - 10, H/2 - 1, 20, 2);
+
+  // estela
+  if (historial.length > 1) {
+    ctx.strokeStyle = 'rgba(96, 165, 250, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(historial[0].x, historial[0].y);
+    for (const p of historial) ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+  }
+
+  // carrito
+  ctx.save();
+  ctx.translate(estado.x, estado.y);
+  ctx.rotate(estado.ang);
+
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.beginPath();
+  ctx.ellipse(2, 4, 22, 16, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const color = estado.cmd === 'S' ? '#f87171' :
+                estado.cmd === 'F' ? '#4ade80' :
+                estado.cmd === 'B' ? '#fb923c' :
+                '#60a5fa';
+  ctx.fillStyle = color;
+  ctx.strokeStyle = '#0b0d12';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(20, 0);
+  ctx.lineTo(-14, -12);
+  ctx.lineTo(-8, 0);
+  ctx.lineTo(-14, 12);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+
+  // faro
+  ctx.fillStyle = '#fde047';
+  ctx.beginPath();
+  ctx.arc(14, 0, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+
+  // etiqueta
+  ctx.fillStyle = color;
+  ctx.font = 'bold 13px ui-sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(NOMBRE[estado.cmd] || estado.cmd, estado.x, estado.y - 28);
+
+  document.getElementById('pos').textContent = `${estado.x.toFixed(0)}, ${estado.y.toFixed(0)}`;
+  document.getElementById('ang').textContent = `${(estado.ang * 180 / Math.PI).toFixed(0)}°`;
+}
+
+function tick() {
+  const ahora = performance.now();
+  const dt = Math.min(0.05, (ahora - ultimaT) / 1000);
+  ultimaT = ahora;
+
+  const V = 80 * (estado.vel / 255);
+  const Wr = 2.0 * (estado.vel / 255);
+  let dx = 0, da = 0;
+  if (estado.cmd === 'F') dx = V;
+  else if (estado.cmd === 'B') dx = -V * 0.7;
+  else if (estado.cmd === 'L') da = -Wr;
+  else if (estado.cmd === 'R') da = Wr;
+
+  estado.ang += da * dt;
+  estado.x += dx * Math.cos(estado.ang) * dt;
+  estado.y += dx * Math.sin(estado.ang) * dt;
+  if (estado.x < -50) estado.x = W + 50;
+  if (estado.x > W + 50) estado.x = -50;
+  if (estado.y < -50) estado.y = H + 50;
+  if (estado.y > H + 50) estado.y = -50;
+
+  if (estado.cmd !== 'S') {
+    historial.push({ x: estado.x, y: estado.y });
+    if (historial.length > 400) historial.shift();
+  } else if (historial.length > 0) {
+    historial.shift();
+  }
+
+  dibujarCarrito();
+  // refrescar failsafe visualmente
+  if (performance.now() < failsafeHasta + 100) actualizarPanel();
+  requestAnimationFrame(tick);
+}
+
+document.getElementById('btnVel').onclick = async () => {
+  const p = document.getElementById('slider').value;
+  try { await fetch(`/speed?p=${p}`); }
+  catch (e) { logEvento('Error al cambiar velocidad', 'ev-failsafe'); }
+};
+
+fetch('/status').then(r => r.text()).then(t => {
+  const m = t.match(/vel=(\d+)/);
+  if (m) document.getElementById('slider').value = m[1];
+}).catch(() => {});
+
+conectar();
+actualizarConexion();
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Simulador carro con visión</title>
+<style>
+:root{--bg:#f6f6f4;--fg:#1d1d1b;--card:#fff;--line:#d8d8d2;--map:#eef0ea;--grid:#dfe2d9;--acc:#1f6fe5;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161615;--fg:#ececea;--card:#222220;--line:#3a3a36;--map:#1d201b;--grid:#2a2e27}}
+:root[data-theme="dark"]{--bg:#161615;--fg:#ececea;--card:#222220;--line:#3a3a36;--map:#1d201b;--grid:#2a2e27}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif;padding:12px}
+h1{font-size:18px;margin:0 0 10px}.row{display:flex;flex-wrap:wrap;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
+canvas{max-width:100%;height:auto;border-radius:6px;display:block}
+button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+button.on{border-color:var(--acc);box-shadow:0 0 0 2px var(--acc) inset}
+.bar{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.hud div{margin:3px 0}b{color:var(--acc)}small{opacity:.7}
+</style></head><body>
+<h1>Simulador: auto + analizador de señales</h1>
+<div class="row">
+ <div class="card"><canvas id="map" width="560" height="360"></canvas>
+  <div class="bar"><button id="go">▶ Iniciar</button><button id="rst">Reiniciar auto</button><button id="clr">Borrar señales</button></div>
+  <div class="bar"><small>Clic en el mapa para colocar:</small>
+   <button data-t="AVANZAR" class="on">Avanzar ■ verde</button><button data-t="ALTO">Alto ⬣ rojo</button>
+   <button data-t="DERECHA">Derecha ▶ azul</button><button data-t="IZQUIERDA">Izquierda ◀ azul</button></div></div>
+ <div class="card"><small>Cámara del auto + análisis (160×120)</small><canvas id="view" width="320" height="240"></canvas>
+  <div class="hud"><div>Señal detectada: <b id="s">—</b></div><div>Comando al auto: <b id="c">S</b></div><div>Estado: <b id="m">Detenido</b></div></div></div>
+</div>
+<script>
+const $=i=>document.getElementById(i),map=$('map'),mc=map.getContext('2d'),view=$('view'),vc=view.getContext('2d');
+const cam=document.createElement('canvas');cam.width=160;cam.height=120;
+const cc=cam.getContext('2d',{willReadFrequently:true});
+const W=560,H=360,S=14,TURN_T=0.75,SPEED=55,ROT=Math.PI/2/TURN_T;
+const COL={ALTO:'#d62828',AVANZAR:'#1faa59',DERECHA:'#1f6fe5',IZQUIERDA:'#1f6fe5'};
+const CMD={ALTO:'S',AVANZAR:'F',IZQUIERDA:'L',DERECHA:'R'};
+let signs,car,st,run=false,place='AVANZAR',t=0,acc=0,last=performance.now(),cmd='S',info={conf:null},box=null;
+function defaults(){signs=[{t:'AVANZAR',x:90,y:60},{t:'DERECHA',x:400,y:60},{t:'ALTO',x:283,y:330}]}
+function reset(){car={x:40,y:60,h:0};st={mode:'S',turn:null,until:0,cool:0,votes:[]};cmd='S';info={conf:null};box=null;t=0}
+function shape(g,type,x,y,r){g.fillStyle=COL[type];g.beginPath();
+ if(type=='AVANZAR')g.rect(x-r,y-r,2*r,2*r);
+ else if(type=='ALTO'){for(let i=0;i<8;i++){const a=Math.PI/8+i*Math.PI/4,k=r/Math.cos(Math.PI/8);g[i?'lineTo':'moveTo'](x+k*Math.cos(a),y+k*Math.sin(a))}}
+ else{const d=type=='DERECHA'?1:-1;g.moveTo(x+d*r,y);g.lineTo(x-d*r,y-r);g.lineTo(x-d*r,y+r)}
+ g.closePath();g.fill()}
+function render(){cc.fillStyle='#c9ccd1';cc.fillRect(0,0,160,60);cc.fillStyle='#6b6f76';cc.fillRect(0,60,160,60);
+ const ch=Math.cos(car.h),sh=Math.sin(car.h);
+ signs.map(s=>{const dx=s.x-car.x,dy=s.y-car.y;return{s,d:dx*ch+dy*sh,l:-dx*sh+dy*ch}})
+ .filter(o=>o.d>10&&o.d<260&&Math.abs(o.l)<o.d*.8+14).sort((a,b)=>b.d-a.d)
+ .forEach(o=>shape(cc,o.s.t,80+100*o.l/o.d,58,S*100/o.d))}
+function analyze(){const d=cc.getImageData(0,0,160,120).data,N=19200,lab=new Uint8Array(N);
+ for(let i=0;i<N;i++){const r=d[i*4]/255,g=d[i*4+1]/255,b=d[i*4+2]/255,mx=Math.max(r,g,b),df=mx-Math.min(r,g,b);
+  if(mx<.25||df/mx<.5)continue;let h=mx==r?((g-b)/df+6)%6:mx==g?(b-r)/df+2:(r-g)/df+4;h*=60;
+  lab[i]=(h<15||h>345)?1:(h>80&&h<170)?2:(h>190&&h<260)?3:0}
+ let best=null;const seen=new Uint8Array(N);
+ for(let i=0;i<N;i++){if(!lab[i]||seen[i])continue;const c=lab[i],q=[i];seen[i]=1;let sx=0,x0=999,x1=0,y0=999,y1=0;
+  for(let k=0;k<q.length;k++){const p=q[k],x=p%160,y=(p/160)|0;sx+=x;x<x0&&(x0=x);x>x1&&(x1=x);y<y0&&(y0=y);y>y1&&(y1=y);
+   for(const n of[x>0?p-1:-1,x<159?p+1:-1,y>0?p-160:-1,y<119?p+160:-1])if(n>=0&&!seen[n]&&lab[n]==c){seen[n]=1;q.push(n)}}
+  const a=q.length;if(a<N*.03)continue;const bw=x1-x0+1,bh=y1-y0+1,fill=a/(bw*bh),cx=sx/a;let s=null;
+  if(c==1&&fill>.7&&fill<.9)s='ALTO';else if(c==2&&fill>.9)s='AVANZAR';else if(c==3&&fill<.65)s=cx<x0+bw/2?'DERECHA':'IZQUIERDA';
+  if(s&&(!best||a>best.a))best={t:s,a,x:x0,y:y0,w:bw,h:bh}}
+ return best}
+function think(sg){const v=st.votes;v.push(sg?sg.t:null);if(v.length>5)v.shift();
+ const n={};v.forEach(x=>x&&(n[x]=(n[x]||0)+1));const conf=Object.keys(n).find(k=>n[k]>=3)||null;
+ if(st.turn){if(t>=st.until){st.turn=null;st.mode='F';st.cool=t+1.5}}
+ else if(conf=='ALTO'||conf=='AVANZAR')st.mode=CMD[conf];
+ else if(conf&&t>st.cool){st.turn=CMD[conf];st.until=t+TURN_T;st.votes=[]}
+ return{conf,cmd:st.turn||st.mode}}
+function drawMap(){const cs=getComputedStyle(document.documentElement);
+ mc.fillStyle=cs.getPropertyValue('--map');mc.fillRect(0,0,W,H);mc.strokeStyle=cs.getPropertyValue('--grid');
+ for(let x=0;x<W;x+=40){mc.beginPath();mc.moveTo(x,0);mc.lineTo(x,H);mc.stroke()}
+ for(let y=0;y<H;y+=40){mc.beginPath();mc.moveTo(0,y);mc.lineTo(W,y);mc.stroke()}
+ signs.forEach(s=>shape(mc,s.t,s.x,s.y,S));
+ mc.save();mc.translate(car.x,car.y);mc.rotate(car.h);
+ mc.fillStyle='rgba(255,200,0,.15)';mc.beginPath();mc.moveTo(0,0);mc.lineTo(260*Math.cos(.67),260*Math.sin(.67));mc.lineTo(260*Math.cos(.67),-260*Math.sin(.67));mc.fill();
+ mc.fillStyle='#e8a800';mc.fillRect(-13,-9,26,18);mc.fillStyle='#222';mc.fillRect(5,-6,6,12);mc.restore()}
+function frame(n){const dt=Math.min(.05,(n-last)/1000);last=n;render();
+ if(run){t+=dt;acc+=dt;
+  if(acc>=.1){acc=0;const b=analyze();box=b;info=think(b);cmd=info.cmd}
+  if(cmd=='F'){car.x+=Math.cos(car.h)*SPEED*dt;car.y+=Math.sin(car.h)*SPEED*dt}
+  else if(cmd=='L')car.h-=ROT*dt;else if(cmd=='R')car.h+=ROT*dt;
+  car.x=Math.max(14,Math.min(W-14,car.x));car.y=Math.max(14,Math.min(H-14,car.y))}
+ vc.drawImage(cam,0,0,320,240);
+ if(box){vc.strokeStyle='#ffd400';vc.lineWidth=2;vc.strokeRect(box.x*2,box.y*2,box.w*2,box.h*2);vc.fillStyle='#ffd400';vc.font='13px sans-serif';vc.fillText(box.t,box.x*2,Math.max(12,box.y*2-4))}
+ drawMap();$('s').textContent=info.conf||'—';$('c').textContent=cmd;
+ $('m').textContent={S:'Detenido',F:'Avanzando',L:'Girando a la izquierda',R:'Girando a la derecha'}[cmd];
+ requestAnimationFrame(frame)}
+$('go').onclick=e=>{run=!run;e.target.textContent=run?'⏸ Pausar':'▶ Iniciar'};
+$('rst').onclick=reset;$('clr').onclick=()=>{signs=[]};
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{place=b.dataset.t;document.querySelectorAll('[data-t]').forEach(x=>x.classList.toggle('on',x==b))});
+map.onclick=e=>{const r=map.getBoundingClientRect();signs.push({t:place,x:(e.clientX-r.left)*W/r.width,y:(e.clientY-r.top)*H/r.height})};
+defaults();reset();requestAnimationFrame(frame);
+</script></body></html>

@@ -1,0 +1,5 @@
+# Instala PyTorch con CUDA ANTES (ver README, paso 2). Luego: pip install -r requirements.txt
+ultralytics>=8.3
+opencv-python
+numpy
+requests

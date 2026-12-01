@@ -1,0 +1,4 @@
+Pon aquí tus muñecos 2D de la maqueta (uno por imagen, cuerpo completo, de frente):
+ - Lo mejor: PNG con fondo transparente (recorte del muñeco).
+ - Si no: foto o escaneo del muñeco sobre un fondo LISO (blanco, verde o negro), sin sombras fuertes.
+ - Si tienes varios muñecos distintos, pon todos. Si hay animación, GIF/MP4 con fondo liso (se toman hasta 40 cuadros).

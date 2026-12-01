@@ -1,0 +1,9 @@
+Traceback (most recent call last):
+  File "C:\Users\carlo\Documents\CarroYolo\analizador_yolo.py", line 198, in <module>
+    main()
+    ~~~~^^
+  File "C:\Users\carlo\Documents\CarroYolo\analizador_yolo.py", line 99, in main
+    ok, frame = cap.read()
+                ~~~~~~~~^^
+KeyboardInterrupt
+^C
