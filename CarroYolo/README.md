@@ -132,3 +132,10 @@ python analizador_yolo.py --model runs/carro/weights/best.pt --cam 0 --api --coo
   httpd_uri_t u5 = {"/test",    HTTP_GET, testHandler,    NULL};
   httpd_uri_t u6 = {"/flip",    HTTP_GET, flipHandler,    NULL};
   httpd_uri_t u7 = {"/speed",   HTTP_GET, speedHandler,   NULL};
+
+
+
+
+
+  python mock_carro.py
+  python analizador_yolo.py --model runs/carro/weights/best.pt --url http://localhost  --api --cooldown 3.0

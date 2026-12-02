@@ -21,6 +21,7 @@ CAMBIOS vs. la versión anterior (latencia):
   - Usa http://127.0.0.1 en vez de localhost en --url (en Windows localhost tarda ~1s por IPv6).
 """
 import argparse, threading, time, json, queue, math
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 import cv2
@@ -203,7 +204,25 @@ class HComandos(BaseHTTPRequestHandler):
         elif u.path == "/panel_estado":
             # el analizador manda aquí su estado lógico
             e = q.get("e", [""])[0]; c = q.get("c", [""])[0]
-            with lock: estado["estado_logico"] = e
+            if e in ("STOP", "PERSONA", "ESPERA"):
+                c = "S"
+            elif e == "AVANZA":
+                c = "F"
+            elif e == "IZQUIERDA":
+                c = "L"
+            elif e == "DERECHA":
+                c = "R"
+            elif e == "GIRO" and c in ("L", "R"):
+                pass
+            else:
+                c = "S"
+            with lock:
+                cambio = c != estado["cmd"]
+                estado["estado_logico"] = e
+                estado["cmd"] = c
+                estado["t"] = time.time()
+            if cambio:
+                emitir("cmd", {"cmd": c, "nombre": NOMBRE[c]})
             emitir("panel", {"estado_logico": e, "cmd": c})
             self.responder(b"ok")
 
@@ -239,7 +258,7 @@ class HComandos(BaseHTTPRequestHandler):
 
         elif u.path == "/" or u.path == "/panel":
             try:
-                with open("panel.html", "rb") as f: html = f.read()
+                with open(Path(__file__).with_name("panel.html"), "rb") as f: html = f.read()
                 self.responder(html, "text/html")
             except FileNotFoundError:
                 self.responder("Falta panel.html en el mismo directorio que mock_carro.py", codigo=404)

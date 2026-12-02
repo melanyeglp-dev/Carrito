@@ -8,13 +8,19 @@
   :root { --bg: #0f1117; --fg: #e6e6e6; --accent: #4ade80; --warn: #f87171; --info: #60a5fa; }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; background: var(--bg); color: var(--fg); }
-  .wrap { display: grid; grid-template-columns: 1fr 340px; gap: 16px; padding: 16px; max-width: 1280px; margin: 0 auto; }
+  .wrap { display: grid; grid-template-columns: 1fr 340px; gap: 16px; padding: 16px; max-width: 1400px; margin: 0 auto; }
   @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } }
   .card { background: #1a1d26; border: 1px solid #2a2e3a; border-radius: 12px; padding: 16px; }
   h1 { font-size: 18px; margin: 0 0 12px; font-weight: 600; }
   h2 { font-size: 12px; margin: 18px 0 8px; color: #8b94a7; text-transform: uppercase; letter-spacing: 0.06em; }
-  #canvas-wrap { position: relative; background: #0b0d12; border-radius: 8px; overflow: hidden; }
-  canvas { display: block; width: 100%; height: auto; }
+  #stage { position: relative; height: 560px; background: #0b0d12; border-radius: 8px; overflow: hidden; }
+  @media (max-width: 900px) { #stage { height: 380px; } }
+  #stage canvas { display: block; touch-action: none; }
+  #banner { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); padding: 5px 14px; border-radius: 6px; font-weight: 700; font-size: 13px; background: rgba(15,17,23,.85); border: 2px solid var(--c, #888); color: #fff; pointer-events: none; white-space: nowrap; }
+  #fs { position: absolute; inset: 0; background: rgba(229,57,53,.28); display: none; align-items: center; justify-content: center; font-size: 26px; font-weight: 800; pointer-events: none; }
+  .bar { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 8px; }
+  .bar button { padding: 6px 10px; background: rgba(42,46,58,.92); color: var(--fg); border: 1px solid #3a3f4d; border-radius: 6px; cursor: pointer; font-size: 12px; }
+  .bar button[aria-pressed="false"] { opacity: .55; }
   .estado-grande { font-size: 26px; font-weight: 700; margin: 4px 0; transition: color 0.2s; }
   .estado-ALTO    { color: var(--warn); }
   .estado-ADELANTE{ color: var(--accent); }
@@ -42,9 +48,14 @@
 <body>
 <div class="wrap">
   <div class="card">
-    <h1>🚗 Carro simulado (en vivo)</h1>
-    <div id="canvas-wrap">
-      <canvas id="cv" width="800" height="500"></canvas>
+    <h1>🚗 Carro simulado 3D (en vivo)</h1>
+    <div id="stage">
+      <div id="banner">ESPERA</div>
+      <div id="fs">FAILSAFE → ALTO</div>
+      <div class="bar">
+        <button id="bFol" aria-pressed="true">Seguir carro</button>
+        <button id="bRst">Reiniciar vista</button>
+      </div>
     </div>
     <div class="meta">
       Posición: <span id="pos">—</span> ·
@@ -75,18 +86,15 @@
   </div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script>
-const canvas = document.getElementById('cv');
-const ctx = canvas.getContext('2d');
-const W = canvas.width, H = canvas.height;
-
+// ================= Estado y red =================
+const W = 800, H = 500, K = 0.1;
 let estado = { cmd: 'S', vel: 255, x: 400, y: 250, ang: 0, estado_logico: 'ESPERA' };
-let conectado = false;
-let ultimaT = performance.now();
-let historial = [];
-let failsafeHasta = 0;
-
+let conectado = false, ultimaT = performance.now(), failsafeHasta = 0, limpiarEstela = false;
 const NOMBRE = { S: 'ALTO', F: 'ADELANTE', B: 'ATRÁS', L: 'GIRA IZQUIERDA', R: 'GIRA DERECHA' };
+const COL_LOG = { ESPERA: 0x8a97a5, AVANZA: 0x4ade80, GIRO: 0x60a5fa, STOP: 0xf87171, PERSONA: 0xff3b30 };
 
 function conectar() {
   const es = new EventSource('/eventos');
@@ -95,12 +103,11 @@ function conectar() {
   es.onmessage = (e) => {
     const d = JSON.parse(e.data);
     if (d.evento === 'init') {
-      estado = { cmd: d.cmd, vel: d.vel, x: d.x, y: d.y, ang: d.ang,
-                 estado_logico: d.estado_logico || 'ESPERA' };
+      estado = { cmd: d.cmd, vel: d.vel, x: d.x, y: d.y, ang: d.ang, estado_logico: d.estado_logico || 'ESPERA' };
       actualizarPanel();
     } else if (d.evento === 'cmd') {
       estado.cmd = d.cmd;
-      if (d.failsafe) { failsafeHasta = performance.now() + 1500; }
+      if (d.failsafe) failsafeHasta = performance.now() + 1500;
       const extra = d.failsafe ? ' (failsafe)' : d.test ? ' (test)' : '';
       logEvento(`CMD ${d.nombre}${extra}`, d.failsafe ? 'ev-failsafe' : 'ev-cmd');
       actualizarPanel();
@@ -111,25 +118,24 @@ function conectar() {
       actualizarPanel();
     } else if (d.evento === 'panel') {
       estado.estado_logico = d.estado_logico;
+      if (['STOP','PERSONA','ESPERA'].includes(d.estado_logico)) estado.cmd = 'S';
+      else if (['L','R','F','B','S'].includes(d.cmd)) estado.cmd = d.cmd;
       logEvento(`Estado lógico: ${d.estado_logico} (${d.cmd})`, 'ev-panel');
       actualizarPanel();
     }
   };
 }
-
 function actualizarConexion() {
   const el = document.getElementById('conexion');
   el.textContent = conectado ? 'conectado' : 'desconectado';
   el.className = 'badge ' + (conectado ? 'conectado' : 'desconectado');
 }
-
 function claseEstado() {
   if (estado.cmd === 'S') return 'estado-ALTO';
   if (estado.cmd === 'F') return 'estado-ADELANTE';
   if (estado.cmd === 'L' || estado.cmd === 'R') return 'estado-GIRA';
   return 'estado-OTRO';
 }
-
 function actualizarPanel() {
   const el = document.getElementById('estado');
   el.textContent = NOMBRE[estado.cmd] || estado.cmd;
@@ -137,16 +143,11 @@ function actualizarPanel() {
   document.getElementById('cmd').textContent = `${estado.cmd} (${NOMBRE[estado.cmd] || '?'})`;
   document.getElementById('vel').textContent = estado.vel;
   document.getElementById('velTxt').textContent = estado.vel;
-  const lb = document.getElementById('logicoBadge');
-  lb.textContent = `lógico: ${estado.estado_logico || '—'}`;
+  document.getElementById('logicoBadge').textContent = `lógico: ${estado.estado_logico || '—'}`;
   const fs = document.getElementById('failsafe');
-  if (performance.now() < failsafeHasta) {
-    fs.textContent = 'SÍ (activo)'; fs.style.color = '#f87171';
-  } else {
-    fs.textContent = 'no'; fs.style.color = '';
-  }
+  if (performance.now() < failsafeHasta) { fs.textContent = 'SÍ (activo)'; fs.style.color = '#f87171'; }
+  else { fs.textContent = 'no'; fs.style.color = ''; }
 }
-
 function logEvento(txt, cls = '') {
   const hora = new Date().toLocaleTimeString('es-MX', { hour12: false });
   const log = document.getElementById('log');
@@ -155,105 +156,165 @@ function logEvento(txt, cls = '') {
   log.prepend(div);
   while (log.children.length > 60) log.lastChild.remove();
 }
+// Corrige la deriva entre la física local y la del mock.
+setInterval(() => {
+  if (!conectado) return;
+  fetch('/estado').then(r => r.json()).then(d => {
+    estado.x = d.x; estado.y = d.y; estado.ang = d.ang; estado.vel = d.vel; estado.cmd = d.cmd;
+    if (d.estado_logico) estado.estado_logico = d.estado_logico;
+    if (['STOP','PERSONA','ESPERA'].includes(d.estado_logico)) estado.cmd = 'S';
+    else if (['L','R','F','B','S'].includes(d.cmd)) estado.cmd = d.cmd;
+  }).catch(() => {});
+}, 1500);
 
-function dibujarCarrito() {
-  ctx.clearRect(0, 0, W, H);
+// ================= Escena 3D =================
+const stage = document.getElementById('stage');
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0b0d12);
+const camera = new THREE.PerspectiveCamera(45, 1, .1, 500); camera.position.set(30, 28, -34);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+stage.insertBefore(renderer.domElement, stage.firstChild);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 4, 0); controls.enableDamping = true; controls.maxPolarAngle = Math.PI * .495; controls.minDistance = 12; controls.maxDistance = 120;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x4a5563, .9));
+const sun = new THREE.DirectionalLight(0xffffff, .8); sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -25, right: 25, top: 25, bottom: -25, near: 1, far: 120 }); scene.add(sun, sun.target);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), new THREE.MeshStandardMaterial({ color: 0x12151c, roughness: 1 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const grid = new THREE.GridHelper(100, 50, 0x2a2e3a, 0x2a2e3a); grid.position.y = .02; scene.add(grid);
+scene.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([[-40,-25],[40,-25],[40,25],[-40,25]].map(p => new THREE.Vector3(p[0], .05, p[1]))), new THREE.LineBasicMaterial({ color: 0x60a5fa })));
 
-  // rejilla
-  ctx.strokeStyle = '#1a1d26'; ctx.lineWidth = 1;
-  for (let x = 0; x < W; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
-  for (let y = 0; y < H; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+// ---- Carro ----
+const rig = new THREE.Group(); scene.add(rig);
+const car = new THREE.Group(); rig.add(car);
+const wheels = [], lamps = {};
+const mat = (c, o) => new THREE.MeshStandardMaterial(Object.assign({ color: c, roughness: .6, metalness: .1 }, o || {}));
+function add(geo, c, x, y, z, o, rot) { const m = new THREE.Mesh(geo, mat(c, o)); m.position.set(x, y, z); if (rot) m.rotation.set(rot[0], rot[1], rot[2]); m.castShadow = true; m.receiveShadow = true; car.add(m); return m; }
+const box = (w, h, d, c, x, y, z, o, r) => add(new THREE.BoxGeometry(w, h, d), c, x, y, z, o, r);
+const cyl = (r, h, c, x, y, z, rot, o) => add(new THREE.CylinderGeometry(r, r, h, 28), c, x, y, z, o, rot);
+const YEL = 0xf2b705, BLK = 0x161618, SIL = 0xb4bcc4, RZ = Math.PI / 2, MET = { metalness: .85, roughness: .3 };
 
-  // origen
-  ctx.fillStyle = '#2a2e3a';
-  ctx.fillRect(W/2 - 1, H/2 - 10, 2, 20);
-  ctx.fillRect(W/2 - 10, H/2 - 1, 20, 2);
+const sh = new THREE.Shape();
+sh.moveTo(-4.5,10.5); sh.lineTo(4.5,10.5); sh.quadraticCurveTo(6.5,10.5,6.5,8.5); sh.lineTo(6.5,-1); sh.lineTo(7.6,-1); sh.lineTo(7.6,-7);
+sh.quadraticCurveTo(7.6,-10.5,4.5,-10.5); sh.lineTo(-4.5,-10.5); sh.quadraticCurveTo(-7.6,-10.5,-7.6,-7); sh.lineTo(-7.6,-1); sh.lineTo(-6.5,-1); sh.lineTo(-6.5,8.5); sh.quadraticCurveTo(-6.5,10.5,-4.5,10.5);
+const pg = new THREE.ExtrudeGeometry(sh, { depth: .4, bevelEnabled: false }); pg.rotateX(RZ);
+const plate = new THREE.Mesh(pg, new THREE.MeshPhysicalMaterial({ color: 0xcfeaf6, transparent: true, opacity: .4, roughness: .1, side: THREE.DoubleSide, depthWrite: false }));
+plate.position.y = 4.7; car.add(plate);
+const ed = new THREE.LineSegments(new THREE.EdgesGeometry(pg, 35), new THREE.LineBasicMaterial({ color: 0x6fb3d4 })); ed.position.y = 4.7; car.add(ed);
 
-  // estela
-  if (historial.length > 1) {
-    ctx.strokeStyle = 'rgba(96, 165, 250, 0.35)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(historial[0].x, historial[0].y);
-    for (const p of historial) ctx.lineTo(p.x, p.y);
-    ctx.stroke();
-  }
-
-  // carrito
-  ctx.save();
-  ctx.translate(estado.x, estado.y);
-  ctx.rotate(estado.ang);
-
-  ctx.fillStyle = 'rgba(0,0,0,0.4)';
-  ctx.beginPath();
-  ctx.ellipse(2, 4, 22, 16, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  const color = estado.cmd === 'S' ? '#f87171' :
-                estado.cmd === 'F' ? '#4ade80' :
-                estado.cmd === 'B' ? '#fb923c' :
-                '#60a5fa';
-  ctx.fillStyle = color;
-  ctx.strokeStyle = '#0b0d12';
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(20, 0);
-  ctx.lineTo(-14, -12);
-  ctx.lineTo(-8, 0);
-  ctx.lineTo(-14, 12);
-  ctx.closePath();
-  ctx.fill(); ctx.stroke();
-
-  // faro
-  ctx.fillStyle = '#fde047';
-  ctx.beginPath();
-  ctx.arc(14, 0, 3, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.restore();
-
-  // etiqueta
-  ctx.fillStyle = color;
-  ctx.font = 'bold 13px ui-sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(NOMBRE[estado.cmd] || estado.cmd, estado.x, estado.y - 28);
-
-  document.getElementById('pos').textContent = `${estado.x.toFixed(0)}, ${estado.y.toFixed(0)}`;
-  document.getElementById('ang').textContent = `${(estado.ang * 180 / Math.PI).toFixed(0)}°`;
+function wheel(x, z) {
+  const pv = new THREE.Group(), g = new THREE.Group(), dk = mat(0x131313, { roughness: .95 });
+  const tire = new THREE.Mesh(new THREE.CylinderGeometry(2.9, 2.9, 2.5, 40), dk); tire.rotation.x = RZ; tire.castShadow = true; g.add(tire);
+  for (let i = 0; i < 26; i++) { const a = i / 26 * Math.PI * 2, t = new THREE.Mesh(new THREE.BoxGeometry(.5, 1, 2.5), dk); t.position.set(Math.cos(a) * 3, Math.sin(a) * 3, 0); t.rotation.z = a; t.castShadow = true; g.add(t); }
+  const s = new THREE.Shape(); s.absarc(0, 0, 2.3, 0, Math.PI * 2); const h = new THREE.Path(); h.absarc(0, 0, 1.85, 0, Math.PI * 2, true); s.holes.push(h);
+  const rim = new THREE.Mesh(new THREE.ExtrudeGeometry(s, { depth: 1.6, bevelEnabled: false, curveSegments: 40 }), mat(YEL)); rim.position.z = -.8; g.add(rim);
+  for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2 + .3, sp = new THREE.Mesh(new THREE.BoxGeometry(2, .6, .6), mat(YEL)); sp.position.set(Math.cos(a) * 1.05, Math.sin(a) * 1.05, 0); sp.rotation.z = a; g.add(sp); }
+  pv.add(g); pv.rotation.y = RZ; pv.position.set(x, 3.25, z); car.add(pv); wheels.push({ g, s: Math.sign(x) });
 }
+[-1, 1].forEach(s => {
+  wheel(s * 8.95, -7.45);
+  box(2.2,1.9,3.7,YEL,s*6.1,3.25,-7.45); cyl(.95,2.6,SIL,s*6.1,3.25,-4.3,[RZ,0,0],MET); cyl(.95,.25,BLK,s*6.1,3.25,-2.9,[RZ,0,0]);
+  cyl(.35,1.7,SIL,s*7.9,3.25,-7.45,[0,0,RZ],MET); cyl(1.3,.12,BLK,s*4.6,3.25,-7.45,[0,0,RZ]);
+});
+[-1, 1].forEach(s => [7.6, 9.6].forEach(z => cyl(.3, 2.7, SIL, s*2.4, 3.85, z, null, MET)));
+box(4.2,.15,4.2,SIL,0,2.5,8.6,MET); cyl(1.1,.5,SIL,0,2.15,8.6,null,MET); cyl(1,.9,0xf2f2ee,0,1,8.6,[0,0,RZ],{ roughness: .4 });
+box(6.4,.5,6.6,BLK,0,4.95,2.2); for (let i = 0; i < 5; i++) box(.18,1.1,6.6,BLK,-3+i*1.5,5.75,2.2);
+box(6.4,1.1,.3,BLK,0,5.75,5.35); box(6.4,1.1,.3,BLK,0,5.75,-.95);
+box(2,1,1.5,0x151515,4,5.2,-2.2); box(1.6,.3,1,0x2c2c2c,4,5.8,-2.2,null,[.3,0,0]);
+box(4.3,.25,4.3,0xc62828,0,5.05,-6); box(1.6,.4,1.6,BLK,0,5.4,-6); for (let i = -2; i <= 2; i++) box(.1,1,1.6,0x222226,i*.3,6.1,-6,MET);
+box(.9,.9,2,0x1e63c9,-1.75,5.6,-6); box(.9,.9,2,0x1e63c9,1.75,5.6,-6); box(3,.9,.9,0x1e63c9,0,5.6,-7.85);
+box(4,2.7,.16,0x0e6b3c,0,6.4,8.7); box(1.9,1.3,.12,SIL,-.7,6.3,8.84,MET); box(.9,.9,.7,BLK,1,6.9,9.2); cyl(.28,.4,0x0a2a4a,1,6.9,9.65,[RZ,0,0],{ metalness: .5, roughness: .1 });
+box(6.2,1.8,8,0x2f3b4a,0,3.3,1.9,{ roughness: .4 });
+
+function lamp(k, c, x, y, z, w, h, d) { const m = box(w || 1.2, h || .7, d || .35, c, x, y, z, { emissive: c, emissiveIntensity: .1 }); m.castShadow = false; (lamps[k] = lamps[k] || []).push(m); }
+[-1, 1].forEach(s => { lamp('tail', 0xff1111, s*5, 4.9, -10.7); lamp('rev', 0xffffff, s*3, 4.9, -10.7, .9); lamp('head', 0xfff2c0, s*4, 4.9, 10.7, 1.4, .8); });
+[9.6, -9.6].forEach(z => { lamp('indL', 0xffa000, 6.9, 4.9, z, .35, .7, 1.2); lamp('indR', 0xffa000, -6.9, 4.9, z, .35, .7, 1.2); });
+rig.add(new THREE.ArrowHelper(new THREE.Vector3(0,0,1), new THREE.Vector3(0,.05,13), 4, 0x2f80ed, 1.4, .9));
+
+// Anillo de estado lógico y peatón.
+const ring = new THREE.Mesh(new THREE.RingGeometry(13, 14.4, 56), new THREE.MeshBasicMaterial({ color: 0x8a97a5, transparent: true, opacity: .7, side: THREE.DoubleSide }));
+ring.rotation.x = -RZ; ring.position.y = .06; rig.add(ring);
+const per = new THREE.Group(), pm = mat(0xff8a3d);
+[[0,3.2,0,.9,3.4],[-.5,.8,0,.35,1.6],[.5,.8,0,.35,1.6]].forEach(a => { const m = new THREE.Mesh(new THREE.CylinderGeometry(a[3], a[3], a[4], 16), pm); m.position.set(a[0], a[1], a[2]); m.castShadow = true; per.add(m); });
+const head = new THREE.Mesh(new THREE.SphereGeometry(.85, 20, 16), mat(0xffd2a8)); head.position.y = 5.2; per.add(head);
+per.position.set(0, 0, 27); per.scale.setScalar(.001); rig.add(per);
+
+// Estela.
+const MAXT = 400; let trail = [];
+const tg = new THREE.BufferGeometry(); tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAXT * 3), 3));
+const tl = new THREE.Line(tg, new THREE.LineBasicMaterial({ color: 0x60a5fa, transparent: true, opacity: .55 })); tl.frustumCulled = false; scene.add(tl);
+
+// ---- Botones de vista ----
+let follow = true; const bF = document.getElementById('bFol');
+bF.onclick = () => { follow = !follow; bF.setAttribute('aria-pressed', follow); };
+document.getElementById('bRst').onclick = () => { camera.position.set(rig.position.x + 30, 28, rig.position.z - 34); controls.target.set(rig.position.x, 4, rig.position.z); };
+function resize() { const w = stage.clientWidth, h = stage.clientHeight; renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+// ================= Bucle: física y reacciones =================
+const lerp = (a, b, t) => a + (b - a) * t, clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const setE = (arr, v) => (arr || []).forEach(m => m.material.emissiveIntensity = v);
+let sv = 0, sda = 0, pitch = 0, ppers = 0;
 
 function tick() {
+  requestAnimationFrame(tick);
   const ahora = performance.now();
-  const dt = Math.min(0.05, (ahora - ultimaT) / 1000);
-  ultimaT = ahora;
+  const dt = Math.min(0.05, (ahora - ultimaT) / 1000); ultimaT = ahora;
 
-  const V = 80 * (estado.vel / 255);
-  const Wr = 2.0 * (estado.vel / 255);
+  // Misma física que mock_carro.py.
+  const v = estado.vel / 255, V = 80 * v, Wr = 2.0 * v;
   let dx = 0, da = 0;
-  if (estado.cmd === 'F') dx = V;
-  else if (estado.cmd === 'B') dx = -V * 0.7;
-  else if (estado.cmd === 'L') da = -Wr;
-  else if (estado.cmd === 'R') da = Wr;
-
+  if (estado.cmd === 'F') dx = V; else if (estado.cmd === 'B') dx = -V * 0.7;
+  else if (estado.cmd === 'L') da = -Wr; else if (estado.cmd === 'R') da = Wr;
   estado.ang += da * dt;
   estado.x += dx * Math.cos(estado.ang) * dt;
   estado.y += dx * Math.sin(estado.ang) * dt;
-  if (estado.x < -50) estado.x = W + 50;
-  if (estado.x > W + 50) estado.x = -50;
-  if (estado.y < -50) estado.y = H + 50;
-  if (estado.y > H + 50) estado.y = -50;
+  let wrap = false;
+  if (estado.x < -50) { estado.x = W + 50; wrap = true; } if (estado.x > W + 50) { estado.x = -50; wrap = true; }
+  if (estado.y < -50) { estado.y = H + 50; wrap = true; } if (estado.y > H + 50) { estado.y = -50; wrap = true; }
+  if (wrap) trail = [];
 
-  if (estado.cmd !== 'S') {
-    historial.push({ x: estado.x, y: estado.y });
-    if (historial.length > 400) historial.shift();
-  } else if (historial.length > 0) {
-    historial.shift();
-  }
+  rig.position.set((estado.x - 400) * K, 0, (estado.y - 250) * K);
+  rig.rotation.y = RZ - estado.ang;
 
-  dibujarCarrito();
-  // refrescar failsafe visualmente
-  if (performance.now() < failsafeHasta + 100) actualizarPanel();
-  requestAnimationFrame(tick);
+  // Ruedas y cabeceo.
+  const k = 1 - Math.exp(-dt * 8), svp = sv;
+  sv = lerp(sv, dx * K, k); sda = lerp(sda, da, k);
+  wheels.forEach(w => { w.g.rotation.z += (sv + sda * w.s * 8.95) / 2.9 * dt; });
+  pitch = lerp(pitch, clamp(-(sv - svp) / Math.max(dt, .001) * .0009, -.05, .05), .2); car.rotation.x = pitch;
+
+  // Luces según comando.
+  const t = ahora / 1000, blink = Math.sin(t * 16) > 0 ? 1 : .05, haz = ahora < failsafeHasta;
+  setE(lamps.tail, estado.cmd === 'S' ? 2.2 : .5);
+  setE(lamps.rev, estado.cmd === 'B' ? 1.8 : .05);
+  setE(lamps.head, estado.cmd === 'F' || estado.estado_logico === 'AVANZA' ? 1.6 : .35);
+  setE(lamps.indL, (estado.cmd === 'L' || haz) ? blink * 2 : .05);
+  setE(lamps.indR, (estado.cmd === 'R' || haz) ? blink * 2 : .05);
+
+  // Estado lógico de la IA: señales y persona.
+  const log = estado.estado_logico, c = COL_LOG[log] || 0x8a97a5;
+  ring.material.color.setHex(c);
+  ring.scale.setScalar(log === 'PERSONA' ? 1 + .08 * Math.sin(t * 10) : 1);
+  ring.material.opacity = log === 'ESPERA' ? .35 : .8;
+  ppers = lerp(ppers, log === 'PERSONA' ? 1 : .001, .15); per.scale.setScalar(Math.max(.001, ppers));
+  const bn = document.getElementById('banner');
+  bn.textContent = log === 'PERSONA' ? '⚠ PERSONA DETECTADA' : (log || 'ESPERA');
+  bn.style.setProperty('--c', '#' + c.toString(16).padStart(6, '0'));
+  document.getElementById('fs').style.display = haz ? 'flex' : 'none';
+  document.getElementById('pos').textContent = `${estado.x.toFixed(0)}, ${estado.y.toFixed(0)}`;
+  document.getElementById('ang').textContent = `${(estado.ang * 180 / Math.PI).toFixed(0)}°`;
+  if (haz || ahora < failsafeHasta + 100) actualizarPanel();
+
+  // Estela.
+  if (estado.cmd !== 'S') { trail.push(rig.position.x, .08, rig.position.z); if (trail.length > MAXT * 3) trail.splice(0, 3); }
+  else if (trail.length) trail.splice(0, 3);
+  const pa = tg.attributes.position; pa.array.fill(0); pa.array.set(trail); pa.needsUpdate = true; tg.setDrawRange(0, trail.length / 3);
+
+  // Cámara y sombra siguen al carro.
+  if (follow) { const d = rig.position.clone().sub(controls.target); d.y = 0; camera.position.add(d); controls.target.add(d); }
+  sun.position.set(rig.position.x + 18, 36, rig.position.z + 16); sun.target.position.copy(rig.position);
+  controls.update(); renderer.render(scene, camera);
 }
 
 document.getElementById('btnVel').onclick = async () => {
@@ -261,7 +322,6 @@ document.getElementById('btnVel').onclick = async () => {
   try { await fetch(`/speed?p=${p}`); }
   catch (e) { logEvento('Error al cambiar velocidad', 'ev-failsafe'); }
 };
-
 fetch('/status').then(r => r.text()).then(t => {
   const m = t.match(/vel=(\d+)/);
   if (m) document.getElementById('slider').value = m[1];
